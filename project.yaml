@@ -1,0 +1,15 @@
+# ==========================================================================
+# CRE PROJECT SETTINGS FILE
+# ==========================================================================
+
+# ==========================================================================
+staging-settings:
+  rpcs:
+    - chain-name: arbitrum-testnet-sepolia
+      url: https://arbitrum-sepolia-rpc.publicnode.com
+
+# ==========================================================================
+production-settings:
+  rpcs:
+    - chain-name: arbitrum-mainnet
+      url: https://arbitrum-one-rpc.publicnode.com

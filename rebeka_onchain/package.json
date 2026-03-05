@@ -1,0 +1,8 @@
+{
+  "name": "rebeka-onchain-workflow",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@chainlink/cre-sdk": "^1.0.9"
+  }
+}
