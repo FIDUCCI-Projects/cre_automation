@@ -1,3 +1,5 @@
 {
-  "chainId": "421614"
+  "chainId": "ethereum-testnet-sepolia",
+  "forwarderAddress": "0x76c9cf548b4179F8901cda1f8623568b58215E62",
+  "mockForwarderAddress": "0xd41263567ddfead91504199b8c6c87371e83ca5d"
 }

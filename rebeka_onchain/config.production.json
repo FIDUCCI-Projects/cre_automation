@@ -1,3 +1,4 @@
 {
-  "chainId": "42161"
+  "chainId": "ethereum-mainnet-arbitrum-1",
+  "forwarderAddress": "0x56a6823907727a20c9047b9E8A05aB6976Ff5821"
 }

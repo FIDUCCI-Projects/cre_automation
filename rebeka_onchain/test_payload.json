@@ -1,0 +1,6 @@
+{
+  "workflowName": "kyc_allowlist",
+  "userId": "demo_user_123",
+  "wallet": "0x1234567890123456789012345678901234567890",
+  "tokenAddress": "0x894cdA6feBf63aC3e4ae94e639D5D61eB9745d83"
+}

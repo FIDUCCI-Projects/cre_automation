@@ -1,149 +1,156 @@
 import {
-  EVMWriteCapability,
-  HttpCapability,
+  HTTPCapability,
   handler,
   Runner,
   type Runtime,
+  EVMClient,
 } from "@chainlink/cre-sdk";
-
-// --- Types ---
-type KycAllowlistPayload = {
-  reportId?: string;
-  userId: string;
-  wallet: string;
-  tokenAddress: string;
-};
-
-type StripeMintPayload = {
-  paymentIntentId?: string;
-  reservationId: string;
-  userId: string;
-  wallet: string;
-  tokenAddress: string;
-  distributorAddress?: string;
-  amount: string; // amount as string to avoid precision issues in JSON
-};
+import { encodeFunctionData, toBytes, type Address } from "viem";
 
 type Config = {
   chainId: string;
+  forwarderAddress: string;
+  mockForwarderAddress?: string;
 };
 
-// --- ABIs ---
-const ERC20_ABI = [
+const RWAPermissionedERC20_ABI = [
   {
-    inputs: [{ internalType: "address", name: "user", type: "address" }],
+    type: "function",
     name: "allowUser",
+    inputs: [{ name: "user", type: "address", internalType: "address" }],
     outputs: [],
     stateMutability: "nonpayable",
-    type: "function",
   },
   {
-    inputs: [
-      { internalType: "address", name: "to", type: "address" },
-      { internalType: "uint256", name: "amount", type: "uint256" },
-    ],
+    type: "function",
     name: "mint",
+    inputs: [
+      { name: "to", type: "address", internalType: "address" },
+      { name: "amount", type: "uint256", internalType: "uint256" },
+    ],
     outputs: [],
     stateMutability: "nonpayable",
-    type: "function",
   },
-];
-
-const DISTRIBUTOR_ABI = [
   {
-    inputs: [{ internalType: "address", name: "user", type: "address" }],
-    name: "checkpoint",
-    outputs: [],
-    stateMutability: "nonpayable",
     type: "function",
+    name: "allowed",
+    inputs: [{ name: "", type: "address", internalType: "address" }],
+    outputs: [{ name: "", type: "bool", internalType: "bool" }],
+    stateMutability: "view",
   },
-];
+] as const;
 
-// --- Handlers ---
-const onKycAllowlist = async (
+const onHttpTrigger = async (
   runtime: Runtime<Config>,
-  payload: KycAllowlistPayload
+  event: { input: Uint8Array }
 ) => {
-  const { wallet, tokenAddress } = payload;
-  const evm = new EVMWriteCapability();
+  const textDecoder = new TextDecoder();
+  const inputStr = textDecoder.decode(event.input);
+  const payload = JSON.parse(inputStr);
 
-  runtime.log(`CRE: Processing allowlist for user ${payload.userId} with wallet ${wallet}`);
+  runtime.log(`CRE: Received HTTP trigger with action: ${payload.workflowName}`);
 
-  const tx = await evm.write({
-    chainId: runtime.config.chainId,
-    address: tokenAddress,
-    abi: ERC20_ABI,
-    functionName: "allowUser",
-    args: [wallet],
-  });
+  const chainSelector = EVMClient.SUPPORTED_CHAIN_SELECTORS[runtime.config.chainId as keyof typeof EVMClient.SUPPORTED_CHAIN_SELECTORS];
+  if (!chainSelector) {
+    return { status: "error", message: `Unsupported chainId: ${runtime.config.chainId}` };
+  }
+  
+  const evm = new EVMClient(chainSelector);
 
-  runtime.log(`CRE: Allowlist TX hash: ${tx.hash}`);
-  return { status: "success", txHash: tx.hash };
-};
+  // Auto-switch to mock forwarder if in simulation
+  const isSimulation = runtime.isExecution === undefined || runtime.isExecution === false;
+  const targetForwarder = (isSimulation && runtime.config.mockForwarderAddress) 
+    ? runtime.config.mockForwarderAddress 
+    : runtime.config.forwarderAddress;
 
-const onStripeMint = async (
-  runtime: Runtime<Config>,
-  payload: StripeMintPayload
-) => {
-  const { wallet, tokenAddress, distributorAddress, amount } = payload;
-  const evm = new EVMWriteCapability();
+  runtime.log(`CRE: Using chainId ${runtime.config.chainId} (Selector: ${chainSelector})`);
+  runtime.log(`CRE: Target Forwarder: ${targetForwarder} ${isSimulation ? "(SIMULATION MOCK)" : "(PRODUCTION)"}`);
 
-  runtime.log(`CRE: Processing mint for user ${payload.userId}, amount ${amount}`);
+  const tokenAddress = payload.tokenAddress as Address;
+  const userWallet = payload.wallet as Address;
 
-  const txs: string[] = [];
+  if (payload.workflowName === "kyc_allowlist") {
+    runtime.log(
+      `CRE: Processing allowlist for wallet ${userWallet} on token ${tokenAddress}`
+    );
 
-  // 1. Optional Checkpoint Before
-  if (distributorAddress) {
-    const cpTx = await evm.write({
-      chainId: runtime.config.chainId,
-      address: distributorAddress,
-      abi: DISTRIBUTOR_ABI,
-      functionName: "checkpoint",
-      args: [wallet],
+    // 1. Check if already allowed (Read operation)
+    const allowedData = encodeFunctionData({
+      abi: RWAPermissionedERC20_ABI,
+      functionName: "allowed",
+      args: [userWallet],
     });
-    txs.push(cpTx.hash);
+
+    const isAllowedResult = await evm.callContract(runtime, {
+      call: {
+        to: toBytes(tokenAddress),
+        data: toBytes(allowedData),
+      }
+    } as any).result();
+
+    // Decode result (simple bool is at the end of the 32-byte word)
+    const isAllowed = BigInt(isAllowedResult.data[isAllowedResult.data.length - 1]) !== 0n;
+    runtime.log(`CRE: User ${userWallet} allowed status: ${isAllowed}`);
+
+    if (isAllowed) {
+      return { status: "success", message: "User already allowed", wallet: userWallet };
+    }
+
+    // 2. allowUser (Write operation via writeReport)
+    const allowUserData = encodeFunctionData({
+      abi: RWAPermissionedERC20_ABI,
+      functionName: "allowUser",
+      args: [userWallet],
+    });
+
+    runtime.log(`CRE: Generating allowUser report...`);
+    const report = await evm.writeReport(runtime, {
+      receiver: toBytes(tokenAddress),
+      data: toBytes(allowUserData),
+      $report: true,
+    } as any).result();
+
+    return {
+      status: "success",
+      action: "allowlist",
+      wallet: userWallet,
+      report: report,
+    };
   }
 
-  // 2. Mint
-  const mintTx = await evm.write({
-    chainId: runtime.config.chainId,
-    address: tokenAddress,
-    abi: ERC20_ABI,
-    functionName: "mint",
-    args: [wallet, BigInt(amount)],
-  });
-  txs.push(mintTx.hash);
+  if (payload.workflowName === "stripe_mint") {
+    runtime.log(
+      `CRE: Processing mint for ${payload.amount} tokens to ${userWallet}`
+    );
 
-  // 3. Optional Checkpoint After
-  if (distributorAddress) {
-    const cpTx = await evm.write({
-      chainId: runtime.config.chainId,
-      address: distributorAddress,
-      abi: DISTRIBUTOR_ABI,
-      functionName: "checkpoint",
-      args: [wallet],
+    const mintData = encodeFunctionData({
+      abi: RWAPermissionedERC20_ABI,
+      functionName: "mint",
+      args: [userWallet, BigInt(payload.amount)],
     });
-    txs.push(cpTx.hash);
+
+    runtime.log(`CRE: Generating mint report...`);
+    const report = await evm.writeReport(runtime, {
+      receiver: toBytes(tokenAddress),
+      data: toBytes(mintData),
+      $report: true,
+    } as any).result();
+
+    return {
+      status: "success",
+      action: "mint",
+      amount: payload.amount,
+      report: report,
+    };
   }
 
-  runtime.log(`CRE: Minting process complete. TXs: ${txs.join(", ")}`);
-  return { status: "success", txHashes: txs };
+  return { status: "error", message: "Unknown workflowName" };
 };
 
-// --- Workflow ---
 const rebekaWorkflow = (config: Config) => {
-  const http = new HttpCapability();
+  const http = new HTTPCapability();
 
-  return [
-    handler(
-      http.trigger({ workflowName: "kyc_allowlist" }),
-      onKycAllowlist
-    ),
-    handler(
-      http.trigger({ workflowName: "stripe_mint" }),
-      onStripeMint
-    ),
-  ];
+  return [handler(http.trigger({ authorizedKeys: [] }), onHttpTrigger)];
 };
 
 export async function main() {

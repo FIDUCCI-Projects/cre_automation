@@ -5,11 +5,13 @@
 # ==========================================================================
 staging-settings:
   rpcs:
-    - chain-name: arbitrum-testnet-sepolia
-      url: https://arbitrum-sepolia-rpc.publicnode.com
+    - chain-name: ethereum-testnet-sepolia
+      url: https://arbitrum-sepolia.drpc.org
+    - chain-name: ethereum-mainnet
+      url: https://ethereum-rpc.publicnode.com
 
 # ==========================================================================
 production-settings:
   rpcs:
-    - chain-name: arbitrum-mainnet
+    - chain-name: ethereum-mainnet
       url: https://arbitrum-one-rpc.publicnode.com
